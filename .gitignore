@@ -20,3 +20,7 @@ Thumbs.db
 
 # Sensitive files
 .env
+
+# Data folder
+/data
+/tmp
