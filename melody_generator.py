@@ -1,5 +1,6 @@
 import json
 
+import music21 as m21
 import numpy as np
 import tensorflow.keras as keras
 
@@ -58,17 +59,61 @@ class MelodyGenerator:
         return melody
 
     def _sample_with_temp(self, prob, temparature):
-        predictions = np.log(prob) / temparature
-        prob = np.exp(predictions) / np.sum(np.exp(predictions))
-
-        choices = range(len(prob))
-        index = np.random.choice(choices, p=prob)
-
+        prob = np.asarray(prob, dytype=np.float64)
+        logits = np.log(prob + 1e-10) / temparature
+        logits -= logits.max()
+        p = np.exp(logits)
+        p /= p.sum()
+        index = np.random.choice(len(p), p=prob)
         return index
+
+    def save_melody(self, melody, step_duration=1/12, format="midi", file_name="mel.midi"):
+
+        # Create a music21 stream
+        stream = m21.stream.Stream()
+        stream.append(m21.tempo.MetronomeMark(number=70))
+
+        # Parse all symbols in melody and create note/rest objects
+        start_symbol = None
+        step_counter = 1
+
+        for i, symbol in enumerate(melody):
+
+            # handle case in which we have a note/rest
+            if symbol != "_" or i + 1 == len(melody):
+
+                # ensure we are dealing with note/rest beyond the first 1
+                if start_symbol is not None:
+
+                    quarter_length_duration = step_duration * step_counter  # 0.25 * 4 = 1
+
+                    # handle rest
+                    if start_symbol == "r":
+                        m21_event = m21.note.Rest(
+                            quarterLength=quarter_length_duration)
+
+                    # handle note
+                    else:
+                        m21_event = m21.note.Note(
+                            int(start_symbol), quarterLength=quarter_length_duration)
+
+                    stream.append(m21_event)
+
+                    # reset step counter
+                    step_counter = 1
+
+                start_symbol = symbol
+
+            # handle case in which we have a prolongation sign "_"
+            else:
+                step_counter += 1
+
+        # Write m21 stream to midi file
+        stream.write(format, file_name)
 
 
 if __name__ == "__main__":
     mg = MelodyGenerator()
-    seed = "88 _ _ r _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ r _ _ 84 _ _ 81 _ _ r _ _ 79 _ _ 84 _ _ r _ _ 79 _ _ r _ _ 76 _ _ r _ _ 76 "
-    melody = mg.generate_melody(seed, 500, SEQUENCE_LENGTH, 0.7)
+    melody = mg.generate_melody("", 500, SEQUENCE_LENGTH, 0.8)
     print(melody)
+    mg.save_melody(melody)

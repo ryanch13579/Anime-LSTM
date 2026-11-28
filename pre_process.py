@@ -63,6 +63,7 @@ MAPPING_NAME = "mapping.json"
 MAPPING_PATH = os.path.join(PREPROCESSED_DATASET_PATH, MAPPING_NAME)
 
 SEQUENCE_LENGTH = 144
+SKIP_FILTERING = True
 
 # local temp dirs (equivalent of Colab's /content/repaired, /content/piano_extracted)
 REPAIR_DIR = "./tmp/repaired"
@@ -288,24 +289,39 @@ def transpose(song):
 
 
 def encode_song(song, time_step=1 / 12):
-    """Converts a score into a time-series-like format expected by the LSTM."""
-    encoded_song = []
+    """Offset-aware, monophonic 'skyline' encoding: at every 1/12-quarter step
+    keep the highest pitch sounding. '_' = same note still held, 'r' = silence."""
+    notes = []  # (start_step, end_step, midi_pitch)
+    for ev in song.flatten().notes:          # Note and Chord objects, with real offsets
+        start = round(float(ev.offset) / time_step)
+        end = round(
+            (float(ev.offset) + float(ev.duration.quarterLength)) / time_step)
+        end = max(end, start + 1)
+        for p in ev.pitches:
+            notes.append((start, end, p.midi))
+    if not notes:
+        return ""
 
-    for event in song.flatten().notesAndRests:
-        if isinstance(event, m21.note.Note):
-            symbol = event.pitch.midi
-        elif isinstance(event, m21.chord.Chord):
-            symbol = event.pitches[-1].midi
-        elif isinstance(event, m21.note.Rest):
-            symbol = "r"
+    total = max(e for _, e, _ in notes)
+    # highest pitch sounding at each step
+    top = [None] * total
+    onsets = set()                           # (step, pitch) where a note actually starts
+    for start, end, pitch in notes:
+        onsets.add((start, pitch))
+        for t in range(start, end):
+            if top[t] is None or pitch > top[t]:
+                top[t] = pitch
+
+    encoded = []
+    for t in range(total):
+        p = top[t]
+        if p is None:
+            encoded.append("r")
+        elif t > 0 and top[t - 1] == p and (t, p) not in onsets:
+            encoded.append("_")
         else:
-            continue
-
-        steps = round(event.duration.quarterLength / time_step)
-        for step in range(steps):
-            encoded_song.append(symbol if step == 0 else "_")
-
-    return " ".join(map(str, encoded_song))
+            encoded.append(p)
+    return " ".join(map(str, encoded))
 
 
 def preprocess(dataset_path, preprocessed_path, exclude_name):
@@ -399,7 +415,10 @@ def clear_stale_preprocessed_output(preprocessed_path):
 if __name__ == "__main__":
     # Step A: filter raw MIDI (anime x2, lofi, classical piano) into a
     # clean, piano-dominant, tempo-matched set
-    run_midi_filtering()
+    if not SKIP_FILTERING:
+        run_midi_filtering()
+    else:
+        print("SKIP_FILTERING=True: reusing files already in usable_data")
 
     # Step B: clear any stale output from a previous preprocessing run
     clear_stale_preprocessed_output(PREPROCESSED_DATASET_PATH)
