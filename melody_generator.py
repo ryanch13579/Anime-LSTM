@@ -59,7 +59,7 @@ class MelodyGenerator:
         return melody
 
     def _sample_with_temp(self, prob, temparature):
-        prob = np.asarray(prob, dytype=np.float64)
+        prob = np.asarray(prob, dtype=np.float64)
         logits = np.log(prob + 1e-10) / temparature
         logits -= logits.max()
         p = np.exp(logits)
@@ -114,6 +114,6 @@ class MelodyGenerator:
 
 if __name__ == "__main__":
     mg = MelodyGenerator()
-    melody = mg.generate_melody("", 500, SEQUENCE_LENGTH, 0.8)
+    melody = mg.generate_melody("", 500, SEQUENCE_LENGTH, 0.7)
     print(melody)
     mg.save_melody(melody)

@@ -1,4 +1,6 @@
 # accuracy: 0.9183 - loss: 0.3821
+# accuracy: 0.9074 - loss: 0.4920
+
 """
 train.py — loads the outputs of preprocess.py (single-file dataset +
 mapping.json) and trains the LSTM. Run preprocess.py first, once; after
