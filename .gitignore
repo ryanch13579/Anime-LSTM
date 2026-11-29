@@ -20,6 +20,9 @@ Thumbs.db
 
 # Sensitive files
 .env
+*.txt
+*.mid
+*.keras
 
 # Data folder
 /data
