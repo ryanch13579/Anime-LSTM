@@ -5,7 +5,7 @@ with a live progress bar, optional key-locking and an automatic chord accompanim
 and saves it as a .mid file.
 
 Examples:
-    python melody_generator.py                        # 30 min, tuned defaults (mix6 model)
+    python melody_generator.py                        # 30 min, tuned defaults (mix6 model, model-trust 0.3)
     python melody_generator.py --minutes 10 --bpm 65 --temperature 1.0
     python melody_generator.py --no-chords            # melody only
     python melody_generator.py --no-scale-lock --top-k 0   # raw model output
@@ -71,13 +71,14 @@ PROGRESSIONS = [
 ]
 
 
-def build_progression(n_bars, rng):
-    """A chord per bar: pick a 4-chord loop, play it twice, then a different loop."""
+def build_progression(n_bars, rng, anime=0.0):
+    """A chord per bar: pick a loop (sometimes a classic anime loop), play it, then a different one."""
     bars, prev = [], None
     while len(bars) < n_bars:
-        choices = [p for p in PROGRESSIONS if p is not prev]
+        pool = ANIME_PROGS if rng.random() < anime else PROGRESSIONS
+        choices = [p for p in pool if p is not prev] or pool
         prev = rng.choice(choices)
-        bars += prev * 2
+        bars += prev * (2 if len(prev) == 4 else 1)
     return bars[:n_bars]
 
 
@@ -103,6 +104,136 @@ def build_groove(n_bars, rng):
 
 
 DENSITY_WINDOW = 96        # look back 8 beats when measuring how busy the music is
+
+
+# rhythm patterns grouped by how busy they are (used when --variation is on)
+GROOVE_TIERS = [
+    [[0, 12, 24, 36], [0, 18, 24, 36], [0, 12, 24]],                          # calm
+    [[0, 12, 18, 24, 36], [0, 12, 24, 30, 36],
+        [0, 18, 24, 36, 42]],          # medium
+    [[0, 6, 12, 24, 30, 36], [0, 6, 12, 18, 24, 36]
+     ],                          # lively
+    [[0, 6, 12, 18, 24, 30, 36, 42], [0, 12, 18, 24,
+                                      30, 36, 42]],            # running eighths
+]
+
+
+def build_energy(n_points, rng):
+    """A slowly changing 'energy' level, one value per 4 bars: mostly calm, with some lively
+    stretches. The music follows it smoothly (it is interpolated, never switched)."""
+    pts = [0.25]
+    for _ in range(n_points - 1):
+        prev = pts[-1]
+        if prev > 0.6 and rng.random() < 0.6:
+            nxt = rng.uniform(0.1, 0.4)             # relax after a lively part
+        elif rng.random() < 0.25:
+            nxt = rng.uniform(0.6, 0.95)            # build into a lively part
+        else:
+            nxt = prev + rng.uniform(-0.3, 0.25)
+        # limit how fast it can rise or fall
+        nxt = min(prev + 0.3, max(prev - 0.35, nxt))
+        pts.append(min(1.0, max(0.05, nxt)))
+    return pts
+
+
+def build_groove_from_energy(n_bars, pts, rng):
+    """Per 4-bar group, pick a rhythm pattern whose busyness matches the energy there."""
+    bars, prev = [], None
+    for k in range(n_bars // 4 + 1):
+        e = pts[min(k, len(pts) - 1)]
+        tier = GROOVE_TIERS[0 if e < 0.3 else 1 if e <
+                            0.55 else 2 if e < 0.8 else 3]
+        choices = [g for g in tier if g is not prev] or tier
+        prev = rng.choice(choices)
+        bars += [prev] * 4
+    return bars[:n_bars]
+
+
+# ---------------------------------------------------------------------------
+# moods. Your data is all in C major / A minor, so each mood is a different "home" inside it
+# (C = bright, A = sad, D = dreamy, F = warm, G = playful, E = tense): its own chord loops,
+# the notes the melody leans on, register, busyness and volume.
+# pcs: pitch class -> how strongly the melody leans on it; shift: semitones; dens/vel/energy:
+# multipliers / offsets for note density, volume and the --variation energy.
+# ---------------------------------------------------------------------------
+MOODS = {
+    "happy":     dict(progs=[["C", "F", "G", "C"], ["C", "G", "F", "G"], ["C", "Am", "F", "G"],
+                             ["F", "C", "G", "C"], ["C", "Em", "F", "G"]],
+                      pcs={0: 1.0, 4: 1.0, 7: 1.0}, shift=2, dens=1.15, vel=5, energy=0.10),
+    "playful":   dict(progs=[["G", "F", "C", "G"], ["C", "G", "F", "C"], ["G", "Am", "F", "G"]],
+                      pcs={7: 1.2, 11: 1.0, 2: 1.0}, shift=3, dens=1.25, vel=4, energy=0.25),
+    "calm":      dict(progs=[["C", "F", "C", "G"], ["F", "C", "F", "C"], ["C", "Am", "Dm", "G"]],
+                      pcs={0: 1.0, 4: 1.0, 7: 1.0}, shift=-1, dens=0.75, vel=-6, energy=-0.20),
+    "dreamy":    dict(progs=[["Dm", "G", "C", "C"], ["Dm", "Em", "Dm", "G"], ["Dm", "G", "Am", "F"]],
+                      pcs={2: 1.2, 5: 1.0, 9: 1.0, 0: 0.6}, shift=0, dens=0.9, vel=-3, energy=-0.10),
+    "nostalgic": dict(progs=[["F", "G", "Am", "Am"], ["F", "C", "F", "G"], ["F", "Em", "Dm", "C"]],
+                      pcs={5: 1.2, 9: 1.0, 0: 1.0}, shift=1, dens=0.9, vel=-1, energy=-0.05),
+    "mixed":     dict(progs=[["Dm", "G", "C", "Am"], ["F", "G", "Em", "Am"], ["Am", "F", "C", "G"],
+                             ["C", "G", "Am", "F"], ["Am", "Dm", "G", "C"]],
+                      pcs={}, shift=0, dens=1.0, vel=0, energy=0.0),
+    "tense":     dict(progs=[["Em", "F", "Em", "Dm"], ["Em", "F", "Dm", "Em"], ["Em", "Dm", "F", "Em"]],
+                      pcs={4: 1.2, 7: 1.0, 11: 1.0}, shift=-1, dens=0.95, vel=0, energy=0.05),
+    "sad":       dict(progs=[["Am", "Dm", "Em", "Am"], ["Am", "G", "F", "Em"], ["Dm", "Em", "F", "Am"],
+                             ["Am", "F", "G", "Am"], ["Dm", "G", "Am", "Am"]],
+                      pcs={9: 1.3, 0: 1.0, 4: 1.0}, shift=-2, dens=0.85, vel=-5, energy=-0.10),
+}
+# chord loops that are everywhere in anime / J-pop (all diatonic to C major / A minor)
+ANIME_PROGS = [
+    # the "royal road" (IV-V-iii-vi)
+    ["F", "G", "Em", "Am"],
+    # vi-IV-V-I (the "Komuro" loop)
+    ["Am", "F", "G", "C"],
+    ["C", "G", "Am", "Em", "F", "C", "F", "G"],       # Canon-style, 8 bars
+    ["F", "G", "Am", "G"],
+    # climbing IV-V-vi-style rise
+    ["Dm", "Em", "F", "G"],
+]
+
+# which moods may follow which (similar moods are neighbours, so changes are never a shock)
+MOOD_NEXT = {
+    "sad": ["nostalgic", "tense", "mixed"],
+    "nostalgic": ["sad", "dreamy", "mixed", "calm", "calm"],
+    "dreamy": ["nostalgic", "mixed", "calm", "tense"],
+    "mixed": ["sad", "nostalgic", "dreamy", "calm", "happy", "happy", "tense"],
+    "calm": ["nostalgic", "dreamy", "mixed", "happy", "happy"],
+    "happy": ["calm", "mixed", "playful", "playful"],
+    "playful": ["happy", "happy", "mixed", "calm"],
+    "tense": ["sad", "dreamy", "mixed"],
+}
+
+
+def build_mood_path(n_sections, rng):
+    """One mood per 8 bars. Each section stays or moves to a neighbouring mood."""
+    path = ["mixed"]
+    for _ in range(n_sections - 1):
+        path.append(path[-1] if rng.random() <
+                    0.25 else rng.choice(MOOD_NEXT[path[-1]]))
+    return path
+
+
+# an ordered tour through every mood (each step is an allowed move), for --mood-demo
+MOOD_DEMO = ["sad", "nostalgic", "dreamy",
+             "calm", "happy", "playful", "mixed", "tense"]
+
+
+def build_progression_mood(n_bars, path, rng, anime=0.0, section_bars=8):
+    """Per section: a loop from that section's mood (or, with chance `anime`, a classic anime loop)."""
+    bars, prev = [], None
+    for k in range(n_bars // section_bars + 1):
+        mood = path[min(k, len(path) - 1)]
+        pool = ANIME_PROGS if (
+            mood != "tense" and rng.random() < anime) else MOODS[mood]["progs"]
+        choices = [p for p in pool if p is not prev] or pool
+        prev = rng.choice(choices)
+        bars += (prev * (section_bars // len(prev) + 1))[:section_bars]
+    return bars[:n_bars]
+
+
+def _mood_vec(name):
+    v = np.zeros(12)
+    for pc, w in MOODS[name]["pcs"].items():
+        v[pc] = w
+    return v
 
 
 def update_boost(boost, recent_rate, target, gain=2.0, lo=0.3, hi=4.0):
@@ -173,17 +304,45 @@ class MelodyGenerator:
                         rhythm_temperature=1.0, onset_boost=1.0, target_density=0.0,
                         repeat_penalty=1.0, min_note_steps=1, min_rest_steps=1,
                         pitch_center=None, pitch_spread=5.0, max_leap=0, step_bias=0.0,
-                        beat_snap=0.0, rest_scale=1.0, harmony="progression", chord_pull=3.0, bar_lock=True, groove=0.0):
+                        beat_snap=0.0, rest_scale=1.0, harmony="progression", chord_pull=3.0, bar_lock=True, groove=0.0, variation=0.0, mood=0.0, anime=0.0, mood_bars=16, mood_demo=False):
         self._rest_scale = rest_scale
         self._groove = groove
-        self._groove_bars = (build_groove(num_steps // BAR_STEPS + 4, random.Random())
-                             if groove > 0 else None)
+        rng_v = random.Random()
+        n_bars_total = num_steps // BAR_STEPS + 8
+        # variation: a slow energy curve decides how busy / adventurous each stretch is
+        self._energy_pts = build_energy(
+            n_bars_total // 4 + 3, rng_v) if variation > 0 else None
+        self._variation = variation
+        self._cur_energy = None
+        self._last_interval = 0
+        if groove > 0 and self._energy_pts is not None:
+            self._groove_bars = build_groove_from_energy(
+                n_bars_total, self._energy_pts, rng_v)
+        else:
+            self._groove_bars = (build_groove(num_steps // BAR_STEPS + 4, random.Random())
+                                 if groove > 0 else None)
         self._bar_lock = bar_lock
         self._chord_pull = chord_pull
         # chord-first harmony: decide the chord of every bar up front, then steer the melody to it
         n_bars = num_steps // BAR_STEPS + 4
-        self._chord_names = build_progression(
-            n_bars, random.Random()) if harmony == "progression" else None
+        self._mood_bars = mood_bars
+        n_sections = n_bars // mood_bars + 3
+        if mood > 0 and mood_demo:
+            self._mood_pts = (
+                MOOD_DEMO * (n_sections // len(MOOD_DEMO) + 1))[:n_sections]
+        else:
+            self._mood_pts = build_mood_path(
+                n_sections, random.Random()) if mood > 0 else None
+        self._mood = mood
+        self._cur_mood = None
+        if harmony != "progression":
+            self._chord_names = None
+        elif self._mood_pts is not None:
+            self._chord_names = build_progression_mood(
+                n_bars, self._mood_pts, random.Random(), anime, mood_bars)
+        else:
+            self._chord_names = build_progression(
+                n_bars, random.Random(), anime)
         self._pitch_center, self._pitch_spread = pitch_center, pitch_spread
         self._max_leap, self._step_bias, self._beat_snap = max_leap, step_bias, beat_snap
         melody = seed.split()
@@ -209,6 +368,13 @@ class MelodyGenerator:
             context = context[-max_seq_length:]
             batch = np.array(context, dtype=np.int32)[np.newaxis, ...]
             prob = self._predict(batch).numpy()[0]
+            self._cur_energy = self._energy_at(
+                len(melody) - self.segment_starts[-1])
+            self._cur_mood = self._mood_at(
+                len(melody) - self.segment_starts[-1])
+            if self._cur_mood is not None and self._cur_energy is not None:
+                self._cur_energy = min(
+                    1.0, max(0.0, self._cur_energy + self._cur_mood["energy"]))
             out_int = self._sample(prob, last, hold_run, rest_run,
                                    temperature, rhythm_temperature, top_k, boost,
                                    last_pitch, repeat_penalty, min_note_steps, min_rest_steps,
@@ -222,6 +388,7 @@ class MelodyGenerator:
                 context = list(start_ctx)
                 n_restarts += 1
                 last, hold_run, rest_run = None, 0, 0
+                self._last_interval = 0
                 if melody and self.segment_starts[-1] != len(melody):
                     self.segment_starts.append(len(melody))
                 continue
@@ -244,14 +411,19 @@ class MelodyGenerator:
                 if last_pitch is not None:
                     leap_sum += abs(int(symbol) - last_pitch)
                     n_leaps += 1
+                    self._last_interval = int(symbol) - last_pitch
                 pitch_sum += int(symbol)
                 last_pitch = int(symbol)
             last = symbol
 
             recent.append(1 if symbol not in ("_", "r") else 0)
             if target_density > 0 and len(recent) >= DENSITY_WINDOW // 2:
-                boost = update_boost(boost, sum(
-                    recent) / len(recent), target_density)
+                tgt = target_density
+                if self._cur_energy is not None:      # lively stretches are allowed to be busier
+                    tgt = target_density * (0.7 + 0.9 * self._cur_energy)
+                if self._cur_mood is not None:        # happy = a bit busier, sad = a bit sparser
+                    tgt *= self._cur_mood["dens"]
+                boost = update_boost(boost, sum(recent) / len(recent), tgt)
 
             if step % 10 == 0:
                 music_sec = len(melody) / STEPS_PER_QUARTER * 60.0 / bpm
@@ -265,6 +437,18 @@ class MelodyGenerator:
               f"{100 * melody.count('_') / max(len(melody), 1):.0f}% hold steps, "
               f"{n_restarts} song restarts, "
               f"{100 * n_repeats / max(n_notes, 1):.0f}% of notes repeat the previous pitch")
+        if self._mood_pts is not None:
+            n_sec = max(1, -(-len(melody) // (self._mood_bars * BAR_STEPS)))
+            secs = self._mood_pts[:n_sec]
+            sec_len = self._mood_bars * 4 * 60.0 / \
+                bpm              # seconds per mood section
+            print(
+                f"Mood timeline (a new mood section every {self._mood_bars} bars = {sec_len:.0f}s):")
+            line = []
+            for k, name in enumerate(secs):
+                t = int(k * sec_len)
+                line.append(f"{t // 60}:{t % 60:02d} {name}")
+            print("  " + "  ->  ".join(line))
         print(f"Average pitch {pitch_sum / max(n_notes, 1):.1f}, "
               f"average jump between notes {leap_sum / max(n_leaps, 1):.1f} semitones")
         return melody
@@ -355,17 +539,48 @@ class MelodyGenerator:
             pull = self._chord_pull if on_beat else (1 + 0.6 * (self._chord_pull - 1) if half
                                                      else 1 + 0.3 * (self._chord_pull - 1))
             q = np.where(tone, q * pull, q)
-        if self._pitch_center is not None:       # soft pull toward a comfortable register
-            q *= np.exp(-0.5 * ((self._note_pitches -
-                        self._pitch_center) / self._pitch_spread) ** 2)
+        e = self._cur_energy
+        center, spread = self._pitch_center, self._pitch_spread
+        max_leap, step_bias = self._max_leap, self._step_bias
+        if e is not None:
+            # energy shapes the melody: lively = wider range, bigger allowed jumps, more runs
+            if center is not None:
+                center = center + 4.0 * (e - 0.4)
+            spread = spread * (0.9 + 0.4 * e)
+            max_leap = int(round(5 + 5 * e))
+            step_bias = 1.5 - 0.9 * e
+        mood_now = self._cur_mood
+        if mood_now is not None:
+            pcs = self._note_pitches % 12
+            if center is not None:
+                # happy higher, sad lower
+                center = center + mood_now["shift"]
+            # lean on this mood's home notes
+            q = q * (1.0 + 0.8 * mood_now["pcw"][pcs])
+        if center is not None:                   # soft pull toward a comfortable register
+            q *= np.exp(-0.5 * ((self._note_pitches - center) / spread) ** 2)
         if last_pitch is not None:
             leap = np.abs(self._note_pitches - last_pitch)
-            if self._max_leap > 0 and (q * (leap <= self._max_leap)).sum() > 1e-12:
+            move = self._note_pitches - last_pitch
+            if max_leap > 0 and (q * (leap <= max_leap)).sum() > 1e-12:
                 # no big jumps: pitch moves gradually
-                q = q * (leap <= self._max_leap)
-            if self._step_bias > 0:
-                q = q * np.exp(-self._step_bias * leap /
-                               4.0)   # prefer small steps
+                q = q * (leap <= max_leap)
+            if e is not None:
+                li = self._last_interval
+                if abs(li) >= 5:
+                    # after a big leap, step back the other way (smooth landing)
+                    back = (np.sign(move) == -np.sign(li)
+                            ) & (leap <= 4) & (leap > 0)
+                    if (q * back).sum() > 1e-12:
+                        q = q * back
+                elif li != 0 and abs(li) <= 3:
+                    # a run: keep going the same way by step (stronger when lively)
+                    d = np.sign(li)
+                    same = (np.sign(move) == d) & (leap <= 4)
+                    q = np.where(same, q * (1 + 2.0 * e),
+                                 np.where(np.sign(move) == -d, q / (1 + e), q))
+            if step_bias > 0:
+                q = q * np.exp(-step_bias * leap / 4.0)   # prefer small steps
         if q.sum() <= 1e-12:                     # model gave no weight to any allowed pitch
             q = self._note_ok.astype(np.float64)
         logits = np.log(q + 1e-10) / temperature
@@ -393,6 +608,37 @@ class MelodyGenerator:
                 cur = int(s)
             out.append(cur)
         return out
+
+    def _mood_at(self, pos):
+        """The mood's settings at a step, blended smoothly between neighbouring 8-bar sections
+        (so register, busyness, volume and note emphasis glide), or None when mood is off."""
+        if self._mood_pts is None:
+            return None
+        g = pos / (self._mood_bars * BAR_STEPS)
+        i = int(g)
+        w = (1 - math.cos(math.pi * (g - i))) / 2
+        a = MOODS[self._mood_pts[min(i, len(self._mood_pts) - 1)]]
+        b = MOODS[self._mood_pts[min(i + 1, len(self._mood_pts) - 1)]]
+        va = _mood_vec(self._mood_pts[min(i, len(self._mood_pts) - 1)])
+        vb = _mood_vec(self._mood_pts[min(i + 1, len(self._mood_pts) - 1)])
+        S = self._mood
+        def mix(k): return a[k] + (b[k] - a[k]) * w
+        return {"shift": S * mix("shift"), "dens": 1.0 + S * (mix("dens") - 1.0),
+                "vel": S * mix("vel"), "energy": S * mix("energy"),
+                "pcw": S * (va + (vb - va) * w)}
+
+    def _energy_at(self, pos):
+        """Smoothly interpolated energy (0..1) at a step, or None when variation is off."""
+        if self._energy_pts is None:
+            return None
+        g = pos / (4 * BAR_STEPS)
+        i = int(g)
+        w = (1 - math.cos(math.pi * (g - i))) / \
+            2          # cosine ease: no abrupt changes
+        a = self._energy_pts[min(i, len(self._energy_pts) - 1)]
+        b = self._energy_pts[min(i + 1, len(self._energy_pts) - 1)]
+        e = a + (b - a) * w
+        return 0.5 + self._variation * (e - 0.5) if self._variation < 1 else e
 
     def _chord_pcs_at(self, pos):
         """Pitch classes (triad + 7th) of the planned chord at this step, or None."""
@@ -493,6 +739,14 @@ class MelodyGenerator:
                     # soft overall, accents on the beat, small random variation, long notes a bit warmer
                     v = 62 + (9 if pos % 12 == 0 else 3 if pos % 6 == 0 else 0)
                     v += min(steps, 24) // 6 + rng.randint(-7, 7)
+                    m_now = self._mood_at(pos)
+                    if m_now is not None:
+                        # sad softer, happy / playful brighter
+                        v += int(round(m_now["vel"]))
+                    e_now = self._energy_at(pos)
+                    if e_now is not None:
+                        # livelier parts a little louder
+                        v += int(round(10 * (e_now - 0.4)))
                     n.volume.velocity = max(30, min(100, v))
                 else:
                     n.volume.velocity = 85
@@ -540,6 +794,46 @@ class MelodyGenerator:
               f"{' + chords' if chords else ''} to {file_name}")
 
 
+def apply_model_trust(args):
+    """--model-trust t (0..1): 0 = every rule at full strength, 1 = (almost) just the model.
+    Scales the arranging rules down together; anything you set explicitly is scaled too."""
+    t = max(0.0, min(1.0, args.model_trust))
+    if t <= 0:
+        return
+    s = 1.0 - t
+    args.groove *= s
+    args.beat_snap *= s
+    args.variation *= s
+    args.mood *= s
+    args.chord_pull = 1.0 + (args.chord_pull - 1.0) * s
+    if t >= 0.95:                                   # pure model: no rules on the notes at all
+        args.harmony = "free"
+        args.max_leap = 0
+        args.step_bias = 0.0
+        args.pitch_center = 0
+        args.max_pitch = 0
+        args.rest_scale = 1.0
+        args.repeat_penalty = 1.0
+        args.bar_lock = False
+        args.target_density = 0.0
+    else:
+        if args.max_leap:
+            args.max_leap = int(round(args.max_leap + 6 * t))
+        args.step_bias *= s
+        args.pitch_spread *= 1.0 + 2.0 * t
+        if args.max_pitch:
+            args.max_pitch = int(args.max_pitch + round(10 * t))
+        args.rest_scale = 1.0 - (1.0 - args.rest_scale) * s
+        args.repeat_penalty = args.repeat_penalty ** s
+        args.bar_lock = bool(args.bar_lock) and s > 0.5
+        if args.target_density > 0:
+            args.target_density = args.target_density * s + \
+                0.06 * t   # drifts toward the model's own busyness
+    print(f"Model trust {t:.2f}: groove {args.groove:.2f}, mood {args.mood:.2f}, variation {args.variation:.2f}, "
+          f"chord pull {args.chord_pull:.1f}, max leap {args.max_leap}, repeat penalty {args.repeat_penalty:.2f}, "
+          f"harmony {args.harmony}, bar lock {args.bar_lock}")
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="model_mix6_best.keras")
@@ -551,7 +845,7 @@ if __name__ == "__main__":
     ap.add_argument("--onset-boost", type=float, default=1.0,
                     help="multiplies the chance a new note starts. 1.0 = model's own rhythm; "
                          "2.0 = about twice as many notes. Rests are not affected.")
-    ap.add_argument("--target-density", type=float, default=0.12,
+    ap.add_argument("--target-density", type=float, default=0.10,
                     help="keep the share of steps that start a note near this value by adjusting the "
                          "boost automatically (your data: 0.13). 0 = off, use fixed --onset-boost")
     ap.add_argument("--min-pitch", type=int, default=60,
@@ -576,6 +870,26 @@ if __name__ == "__main__":
     ap.add_argument("--groove", type=float, default=0.85,
                     help="0..1: follow a repeating per-bar rhythm pattern for a steady beat "
                          "(0 = off, 0.85 = strong, 1 = strict). Overrides --beat-snap when on.")
+    ap.add_argument("--variation", type=float, default=0.8,
+                    help="0..1: how much the melody changes character over time (calm / lively stretches, "
+                         "runs, bigger leaps) - always changing gradually. 0 = off (constant character).")
+    ap.add_argument("--model-trust", type=float, default=0.3,
+                    help="0..1: one dial for how much the arranging rules (groove, moods, chords, jump limits, "
+                         "repeat control...) shape the output. 0 = fully arranged (default), 1 = almost pure model, "
+                         "0.5 = halfway. Scales everything else down together.")
+    ap.add_argument("--mood-demo", action="store_true",
+                    help="play every mood in turn (sad, nostalgic, dreamy, calm, happy, playful, in between, "
+                         "tense) so you can hear each one; 8 moods x --mood-bars")
+    ap.add_argument("--mood-bars", type=int, default=16,
+                    help="how many bars each mood lasts (16 bars = about 55 s at 70 BPM). "
+                         "Longer = easier to hear the changes.")
+    ap.add_argument("--mood", type=float, default=0.8,
+                    help="0..1: let the mood change (see --mood-bars) between happy, playful, calm, dreamy, "
+                         "nostalgic, in between, tense and sad (similar moods are neighbours, and everything "
+                         "glides). 0 = one fixed mood.")
+    ap.add_argument("--anime-feel", type=float, default=0.7,
+                    help="0..1: how often a section uses a classic anime chord loop (royal road F-G-Em-Am, "
+                         "Am-F-G-C, Canon-style). 0 = never.")
     ap.add_argument("--bar-lock", action=argparse.BooleanOptionalAction, default=True,
                     help="melody notes that clash with the next chord stop at the bar line, so melody and chords change together")
     ap.add_argument("--humanize", action=argparse.BooleanOptionalAction, default=True,
@@ -610,6 +924,7 @@ if __name__ == "__main__":
                     help="add a chord accompaniment under the melody")
     ap.add_argument("--out", default="mel.mid")
     args = ap.parse_args()
+    apply_model_trust(args)
 
     # 1 step = 5 / BPM seconds
     sec_per_step = 60.0 / args.bpm / STEPS_PER_QUARTER
@@ -638,7 +953,7 @@ if __name__ == "__main__":
                                 args.repeat_penalty, args.min_note_steps, args.min_rest_steps,
                                 args.pitch_center or None, args.pitch_spread, args.max_leap,
                                 args.step_bias, args.beat_snap, args.rest_scale,
-                                args.harmony, args.chord_pull, args.bar_lock, args.groove)
+                                args.harmony, args.chord_pull, args.bar_lock, args.groove, args.variation, args.mood, args.anime_feel, args.mood_bars, args.mood_demo)
     mg.save_melody(melody, args.bpm, args.out, args.chords,
                    args.chord_style, args.humanize)
     with open(args.out + ".txt", "w") as fp:

@@ -27,3 +27,40 @@ Thumbs.db
 # Data folder
 /data
 /tmp
+
+# --- Python / environments ---
+.venv/
+.venv-1/
+__pycache__/
+*.pyc
+tmp/
+
+# --- Training data (other people's MIDI; the Kenzie Smith files forbid redistribution) ---
+data/
+
+# --- Trained models and resume/backup state (derived from that data) ---
+*.keras
+Old models/
+events_v2_backup/
+training_backup/
+*_backup/
+
+# --- Generated music and run output ---
+outputs/
+logs/
+*.mid
+*.midi
+*.mid.txt
+kenzie_download_report.csv
+lofi_filter_report.csv
+events_v2_history.json
+events_v2_training.png
+
+# --- Review pile from the tidy-up ---
+_to_delete/
+
+# --- Editor / OS junk ---
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
