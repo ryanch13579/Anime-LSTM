@@ -33,13 +33,13 @@ import numpy as np
 # SETTINGS
 # ============================================================
 # times each group's TRAINING songs are repeated (0 = leave out)
-GROUP_REPEATS = {"anime_only": 2, "downloaded": 1, "lofi": 8, "classical": 1}
+GROUP_REPEATS = {"anime_only": 2, "downloaded": 1, "lofi": 3, "classical": 1}
 WINDOW = 96            # events the model reads at once
 # how far the window moves; smaller = more (overlapping) training data
 STRIDE = 16
 EMB_PITCH, EMB_DUR, EMB_POS = 48, 16, 8
 UNITS = [192, 192]     # two LSTM layers
-DROPOUT = 0.4
+DROPOUT = 0.5
 EMB_STYLE = 8
 # note lengths (steps) the model may use; 12 = 1 beat
 QUANT_DURS = [3, 4, 6, 8, 9, 12, 16, 18, 24, 36, 48, 96]
@@ -54,7 +54,7 @@ PATIENCE = 6           # stop when held-out loss has not improved for this many 
 VAL_FRACTION = 0.1
 SEED = 0
 BAR = 48               # steps per bar (4/4, 12 steps per beat)
-OUT_NAME = "events_v2"
+OUT_NAME = "events_v4"
 MODEL_DIR = "models"   # model, vocabulary and the pause/resume backup live here
 LOG_DIR = "logs"       # loss graph and history live here
 # id 0 of the pitch and duration vocabularies = "start of song" / padding
@@ -160,8 +160,8 @@ class LossGraph:
     The history survives pause/resume (it is reloaded from the json file)."""
 
     def __init__(self, keras, png=None, hist=None):
-        png = png or os.path.join(LOG_DIR, "events_v2_training.png")
-        hist = hist or os.path.join(LOG_DIR, "events_v2_history.json")
+        png = png or os.path.join(LOG_DIR, f"{OUT_NAME}_training.png")
+        hist = hist or os.path.join(LOG_DIR, f"{OUT_NAME}_history.json")
         os.makedirs(os.path.dirname(png), exist_ok=True)
         self.png, self.hist_path = png, hist
         self.hist = {}
@@ -325,7 +325,8 @@ def main():
     callbacks = [
         graph.callback,
         keras.callbacks.BackupAndRestore(os.path.join(
-            MODEL_DIR, "events_v2_backup")),     # Ctrl+C, run again = continues
+            # Ctrl+C, run again = continues
+            MODEL_DIR, f"{OUT_NAME}_backup")),
         keras.callbacks.ModelCheckpoint(os.path.join(
             MODEL_DIR, f"{OUT_NAME}_best.keras"), monitor="val_loss", save_best_only=True),
         keras.callbacks.EarlyStopping(
@@ -342,7 +343,7 @@ def main():
         except KeyboardInterrupt:
             pass
         print(
-            f"Saved: {LOG_DIR}/events_v2_training.png (graph up to the last finished epoch) and the history next to it.")
+            f"Saved: {LOG_DIR}/{OUT_NAME}_training.png (graph up to the last finished epoch) and the history next to it.")
         best_path = os.path.join(MODEL_DIR, f"{OUT_NAME}_best.keras")
         if os.path.exists(best_path):
             print(
@@ -356,7 +357,7 @@ def main():
                          batch_size=BATCH_SIZE, verbose=0, return_dict=True)
     print(
         f"\nHeld-out loss {res['loss']:.3f} (pitch {res['pitch_out_loss']:.3f}, duration {res['dur_out_loss']:.3f}).")
-    print(f"Saved in {MODEL_DIR}/: {OUT_NAME}_best.keras (best epoch), {OUT_NAME}.keras, {OUT_NAME}_vocab.json\nLoss graph: {LOG_DIR}/events_v2_training.png")
+    print(f"Saved in {MODEL_DIR}/: {OUT_NAME}_best.keras (best epoch), {OUT_NAME}.keras, {OUT_NAME}_vocab.json\nLoss graph: {LOG_DIR}/{OUT_NAME}_training.png")
 
 
 if __name__ == "__main__":
