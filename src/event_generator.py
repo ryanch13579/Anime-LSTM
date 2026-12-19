@@ -16,7 +16,7 @@ Examples:
     python event_generator.py --minutes 10 --temperature 1.0 --out ev2.mid
     python event_generator.py --no-chords --out melody_only.mid
 
-Also writes <out>.txt in the old step format, so  python check_runs.py <file_dataset.txt> <out>.txt  still works.
+With --txt it also writes <out>.txt in the old step format, so  python check_runs.py <file_dataset.txt> <out>.txt  still works.
 """
 
 import argparse
@@ -31,7 +31,13 @@ import music21 as m21
 import numpy as np
 from tqdm import tqdm
 
-from melody_generator import GOOD_MOVES, SEVENTH, TRIADS, MelodyGenerator, build_progression
+from melody_generator import (
+    GOOD_MOVES,
+    SEVENTH,
+    TRIADS,
+    MelodyGenerator,
+    build_progression,
+)
 
 BAR = 48
 STEPS_PER_BEAT = 12
@@ -40,6 +46,10 @@ C_MAJOR = {0, 2, 4, 5, 7, 9, 11}
 PIANOS = {"grand": 0, "bright": 1, "electric-grand": 2, "rhodes": 4,
           "chorus-ep": 5}   # General MIDI programs, all pianos
 CLASH = {1, 11, 13}
+# --txt also writes <out>.txt (old step format for check_runs.py)
+SAVE_TXT = False
+# lowest chord tone above the bass (set by --chord-floor)
+CHORD_FLOOR = 55
 # semitones added to every chord note (set by --chord-shift)          # semitone gaps that grind: minor 2nd, major 7th, minor 9th
 CHORD_SHIFT = 0
 
@@ -54,12 +64,15 @@ def chord_pitches(name, seventh=False):
 
 def _chord_pitches(name, seventh=False):
     root, pcs = TRIADS[name]
-    bass = 36 + root
+    # bass folded into E2..D#3: low, but not rumbling
+    bass = 40 + ((root - 40) % 12)
+    fl = CHORD_FLOOR
     if not seventh:
-        return [bass] + sorted(43 + ((pc - 43) % 12) for pc in pcs)
-    mid = sorted(43 + ((pc - 43) % 12) for pc in pcs[1:])         # 3rd and 5th
+        return [bass] + sorted(fl + ((pc - fl) % 12) for pc in pcs)
+    mid = sorted(fl + ((pc - fl) % 12)
+                 for pc in pcs[1:])           # 3rd and 5th
     sev = mid[-1] + 1
-    while (sev - 43) % 12 != (SEVENTH[name] - 43) % 12:
+    while (sev - fl) % 12 != (SEVENTH[name] - fl) % 12:
         sev += 1
     notes = [bass] + mid
     if all(abs(sev - n) not in CLASH for n in notes):
@@ -68,6 +81,18 @@ def _chord_pitches(name, seventh=False):
 
 
 _CHORD_MODELS = {}
+
+
+def latest_model():
+    """The newest models/events_vN_best.keras (highest N), so you never have to edit a default after retraining."""
+    import glob
+    import re
+    best = None
+    for p in glob.glob(os.path.join("models", "events_v*_best.keras")):
+        m = re.search(r"events_v(\d+)_best\.keras$", p.replace("\\", "/"))
+        if m and (best is None or int(m.group(1)) > best[0]):
+            best = (int(m.group(1)), p)
+    return best[1] if best else os.path.join("models", "events_v2_best.keras")
 
 
 def plan_chords(n_bars, source, style, model_path, vocab_path, temperature=0.9, safe=0.5):
@@ -513,7 +538,7 @@ class EventGenerator:
             t += d
         return out, changed
 
-    def save(self, events, bpm, out, chords=True, plan=None, seventh=False, piano="grand"):
+    def save(self, events, bpm, out, chords=True, plan=None, seventh=False, piano="grand", dynamics=0.0):
         steps = self.to_steps(events)
         rng = random.Random()
 
@@ -521,6 +546,19 @@ class EventGenerator:
             inst = m21.instrument.Piano()
             inst.midiProgram = PIANOS[piano]
             return inst
+
+        pit = sorted(int(p) for p, _ in events if p != "r")
+        mid_pitch = pit[len(pit) // 2] if pit else 64
+
+        def melody_velocity(t, p, d):
+            """Phrase-shaped loudness instead of random noise: strong beats are louder, higher notes a little louder,
+            each 2 bars swells and fades, longer notes get more weight.  Same position + same note = same loudness,
+            so a returning theme is played the same way each time.  dynamics 0 = flat, 1 = full shaping."""
+            accent = 9 if t % BAR == 0 else 5 if t % STEPS_PER_BEAT == 0 else 2 if t % 6 == 0 else 0
+            contour = max(-6, min(6, (p - mid_pitch) * 0.6))
+            arch = 6 * math.sin(math.pi * (t % (2 * BAR)) / (2 * BAR))
+            length = min(d, 24) // 8
+            return 68 + dynamics * (accent + contour + arch + length - 3) + rng.randint(-2, 2)
 
         mel = m21.stream.Part()
         mel.append(make_piano())
@@ -532,9 +570,8 @@ class EventGenerator:
                 mel.append(m21.note.Rest(quarterLength=ql))
             else:
                 n = m21.note.Note(int(p), quarterLength=ql)
-                v = 62 + (9 if t % 12 == 0 else 3 if t %
-                          6 == 0 else 0) + min(d, 24) // 6 + rng.randint(-7, 7)
-                n.volume.velocity = max(30, min(100, v))
+                n.volume.velocity = int(
+                    max(35, min(105, melody_velocity(t, int(p), d))))
                 mel.append(n)
             t += d
         score = m21.stream.Score()
@@ -543,24 +580,31 @@ class EventGenerator:
             cp = m21.stream.Part()
             cp.append(make_piano())
             names = []
+            chord_t = 0
             for name, n_steps in (plan or MelodyGenerator.choose_chords(steps)):
                 names.append(name)
                 c = m21.chord.Chord(chord_pitches(
                     name, seventh), quarterLength=Fraction(n_steps, STEPS_PER_BEAT))
-                c.volume.velocity = 46 + rng.randint(-4, 4)
+                c.volume.velocity = 46 + \
+                    int(dynamics * (4 if chord_t % BAR == 0 else 0)) + \
+                    rng.randint(-2, 2)
+                chord_t += n_steps
                 cp.append(c)
             score.insert(0, cp)
             print("Chord progression (first 16 bars):", " ".join(names[:16]))
         score.write("midi", out)
-        with open(out + ".txt", "w") as fp:
-            fp.write(" ".join(steps))
-        print(f"Saved {out} (and {out}.txt)")
+        if SAVE_TXT:
+            with open(out + ".txt", "w") as fp:
+                fp.write(" ".join(steps))
+        print(f"Saved {out}" + (f" (and {out}.txt)" if SAVE_TXT else ""))
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--model", default="models/events_v2_best.keras")
-    ap.add_argument("--vocab", default="models/events_v2_vocab.json")
+    ap.add_argument("--model", default=None,
+                    help="default: the newest models/events_vN_best.keras")
+    ap.add_argument("--vocab", default=None,
+                    help="default: the vocab file that belongs to --model")
     ap.add_argument("--minutes", type=float, default=3.0)
     ap.add_argument("--bpm", type=int, default=70)
     ap.add_argument("--style", default="lofi",
@@ -617,14 +661,28 @@ if __name__ == "__main__":
                     help="bars per phrase (even number, 4 or 8)")
     ap.add_argument("--chord-shift", type=int, default=0,
                     help="raise (+12) or lower the chords and bass by this many semitones; use 12 if the bass sounds too low")
+    ap.add_argument("--chord-floor", type=int, default=55,
+                    help="lowest note for the chord tones above the bass (55 = G3); lower = fuller but muddier")
+    ap.add_argument("--dynamics", type=float, default=0.0,
+                    help="how strongly the volume follows the phrase (accents, swells, higher=louder); 0 = flat")
     ap.add_argument("--fix-clashes", action=argparse.BooleanOptionalAction, default=True,
                     help="stop melody notes grinding against the chords (minor 2nd / major 7th / minor 9th)")
     ap.add_argument("--sevenths", action=argparse.BooleanOptionalAction, default=False,
                     help="jazz-style 7th chords (root, 3rd, 5th, 7th; the lofi/jazz-piano sound) when the 7th does not clash")
+    ap.add_argument("--txt", action="store_true",
+                    help="also write <out>.txt (old step format, only needed for check_runs.py)")
     ap.add_argument("--out", default="ev.mid")
     a = ap.parse_args()
 
     CHORD_SHIFT = a.chord_shift
+    CHORD_FLOOR = a.chord_floor
+    SAVE_TXT = a.txt
+    if not a.model:
+        a.model = latest_model()
+    if not a.vocab:
+        a.vocab = (a.model[:-len("_best.keras")] if a.model.endswith("_best.keras")
+                   else os.path.splitext(a.model)[0]) + "_vocab.json"
+    print(f"Using model {a.model} and vocab {a.vocab}")
     sec_per_step = 60.0 / a.bpm / STEPS_PER_BEAT
     min_note = max(1, math.ceil(a.min_note_seconds / sec_per_step - 1e-9))
     print(f"Shortest note: {min_note} steps = {min_note * sec_per_step:.2f}s")
@@ -706,4 +764,4 @@ if __name__ == "__main__":
             print(
                 f"Clash check: {before} of {n_notes} notes ground against a chord (fix is off).")
     g.report(ev)
-    g.save(ev, a.bpm, a.out, a.chords, plan, a.sevenths, a.piano)
+    g.save(ev, a.bpm, a.out, a.chords, plan, a.sevenths, a.piano, a.dynamics)

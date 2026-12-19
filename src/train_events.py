@@ -10,8 +10,8 @@ What is different from train.py:
     LoFi-music-generator project found works best)
   * songs are held out for validation (10% per group), the best epoch is kept automatically
   * lofi songs are repeated in training (it is only ~1% of the music) - edit GROUP_REPEATS
-  * after every epoch it redraws logs/events_v2_training.png (loss curves) and keeps its history in logs/
-  * pause / resume works: press Ctrl+C any time (graph + best model are saved), run it again and it continues (models/events_v2_backup)
+  * after every epoch it redraws logs/<OUT_NAME>_training.png (loss curves) and keeps its history in logs/<OUT_NAME>_history.json
+  * pause / resume works: press Ctrl+C any time (graph + best model are saved), run it again and it continues (models/<OUT_NAME>_backup)
 
 v2 changes: note lengths are snapped to ~12 musical values (less timing noise to memorise), every song
 carries a STYLE tag (its group), so the generator can ask for "lofi" or "anime_only" instead of an
@@ -19,7 +19,8 @@ average of everything, and the network is smaller/more regularised (the first ru
 
 Run:   python events_prep.py        (once, the old events_dataset.json is fine)
        python train_events.py
-Result (in the models/ folder): events_v2_best.keras and events_v2_vocab.json (used by event_generator.py)
+Result (in the models/ folder): <OUT_NAME>_best.keras, <OUT_NAME>.keras and <OUT_NAME>_vocab.json
+(OUT_NAME is set below, e.g. events_v4; event_generator.py picks the newest events_vN_best.keras)
 """
 
 import argparse
@@ -156,7 +157,7 @@ def build_model(keras, n_pitch, n_dur, n_style):
 
 
 class LossGraph:
-    """Keras callback: after every epoch, redraw events_v2_training.png and save events_v2_history.json.
+    """Keras callback: after every epoch, redraw <OUT_NAME>_training.png and save <OUT_NAME>_history.json.
     The history survives pause/resume (it is reloaded from the json file)."""
 
     def __init__(self, keras, png=None, hist=None):

@@ -30,23 +30,26 @@ The project began from [musikalkemist/generating-melodies-with-rnn-lstm](https:/
 
 All of these settings are at the top of `src/train_events.py`.
 
-### Generation (`event_generator.py`)
+### How generation works (`event_generator.py`)
 
 1. **Chords first.** A small chord LSTM (`train_chords.py`) plans one chord per bar from C, Dm, Em, F, G and Am, conditioned on the style. `--chord-safe` steers it toward common chord moves. If no chord model is trained, classic looping progressions are used instead.
 2. **Melody over the chords.** The melody model plays over the planned chords:
    - On the beat, chord tones are favoured (`--chord-pull`).
    - Notes stay in key (`--scale-lock`), in range, and within a maximum jump.
    - Repeated notes and long rests are limited.
-3. **Structure.** With the default `--structure aaba`, the model writes `--candidates` (8) versions of each 4-bar phrase, and the most tune-like one is kept. The scoring rewards recurring rhythm, chord tones on downbeats, stepwise motion and a resolved ending. The theme (A) returns, so the piece has a recognisable melody. `--structure free` gives the older, endlessly wandering output.
-4. **Clash fix.** Melody notes that would form a minor 2nd, major 7th or minor 9th with the chord underneath are shortened or moved by up to 4 semitones. Notes that already fit are never touched.
-5. **Output:**
-   - a 2-track piano MIDI file (melody and chords), with the piano chosen by `--piano`;
+3. **No chord clashes.** Melody notes that would form a minor 2nd, major 7th or minor 9th with the chord underneath are shortened or moved by up to 4 semitones (`--fix-clashes`, on by default). Notes that already fit are never touched.
+4. **A theme that returns.** With `--structure aaba` (the default) or `abab`, a theme (A) comes back throughout the piece, so the melody is recognisable. `--structure free` gives the older, endlessly wandering output.
+5. **Best of several candidates.** For each section the model writes `--candidates` (default 8) phrases, and the most tune-like one is kept. The scoring rewards recurring rhythm, chord tones on downbeats, stepwise motion and a resolved ending. The model still writes every note; the score only chooses between its phrases.
+6. **Styles.** `--style` picks one style or rotates through a list. `--mix lofi=0.6,anime_only=0.4` blends styles into a single sound.
+7. **Output:**
+   - a 2-track piano MIDI file (melody and chords);
+   - `--piano` picks the General MIDI piano sound (`grand`, `bright`, `electric-grand`, `rhodes`, `chorus-ep`);
    - a `.txt` copy of the melody in the old step format;
    - a short report on the console.
 
 ### Lofi post-processing (`lofi_style.py`, optional)
 
-This step works on any generated `.mid` file. The MIDI changes are:
+`--amount 0..1` goes from clean anime piano (0) to full lofi (1). This step changes timing, dynamics and sound only; **it never changes pitches**. It works on any generated `.mid` file. The MIDI changes are:
 
 - swing on the off-beat eighths;
 - the melody played slightly behind the beat;
@@ -54,7 +57,15 @@ This step works on any generated `.mid` file. The MIDI changes are:
 - rolled chords;
 - sustain pedal every bar.
 
-With `--wav`, it also renders audio. It uses a built-in electric-piano-style synth, or a real piano with `--sf2`, and adds tape wobble, low-pass, saturation, reverb, vinyl crackle and hiss. `--amount 0..1` is a single dial from clean to full lofi.
+With `--wav`, it also renders audio. It uses a built-in electric-piano-style synth, or a real piano with `--sf2`, and adds tape wobble, low-pass, saturation, reverb, vinyl crackle and hiss.
+
+## Status and limitations
+
+- **v3** of the melody model is trained and generating music.
+- **v4** is in training and not yet evaluated. It uses cleaner lofi data and dropout 0.5.
+- **Melody consistency** is still being improved. Pieces can wander, especially with `--structure free`.
+- **The lofi data is noisy.** Part of it comes from audio transcription (`youtube_to_midi.py`), which takes every tonal sound in a mix as piano.
+- **No formal evaluation.** Quality is judged by ear. The console report and `check_runs.py` compare simple statistics with the training data, but they say nothing about musical quality.
 
 ## Setup
 
@@ -71,7 +82,7 @@ Optional extras:
 
 ## Data (not included)
 
-The training data is other people's MIDI files and is **not part of this repository**. The scripts expect this layout:
+The training data is **not part of this repository** (see [Data, licensing and ethics](#data-licensing-and-ethics)). The scripts expect this layout:
 
 ```
 data/
@@ -99,9 +110,9 @@ python src/lofi_style.py outputs\piece.mid --wav outputs\piece.wav   # optional
 
 **Model file names.**
 
-- `train_events.py` writes `models/<OUT_NAME>_best.keras`, `<OUT_NAME>.keras`, `<OUT_NAME>_vocab.json` and a resume backup. `OUT_NAME` is set at the top of the file and is currently `events_v4`.
+- `train_events.py` writes `models/<OUT_NAME>_best.keras`, `<OUT_NAME>.keras`, `<OUT_NAME>_vocab.json` and a resume backup. `OUT_NAME` is set at the top of the file (e.g. `events_v4`).
 - It also writes a loss graph and the training history to `logs/`.
-- `event_generator.py` loads `models/events_v2_best.keras` by default. To use another model, pass `--model` and `--vocab`.
+- `event_generator.py` automatically uses the newest `models/events_vN_best.keras` with its vocabulary. `--model` and `--vocab` are optional, for picking a specific model.
 
 ### Script options
 
@@ -144,7 +155,7 @@ python src/lofi_style.py outputs\piece.mid --wav outputs\piece.wav   # optional
 
 | Option | Default | What it does |
 |---|---|---|
-| `--model`, `--vocab` | `models/events_v2_best.keras`, `models/events_v2_vocab.json` | Melody model and vocabulary |
+| `--model`, `--vocab` | newest `models/events_vN_best.keras` and its vocabulary | Optional: a specific melody model and vocabulary |
 | `--minutes`, `--bpm` | 3, 70 | Length and tempo |
 | `--style` | `lofi` | `lofi`, `anime_only`, `downloaded` or `classical`; a comma list rotates every `--style-bars` (16) bars |
 | `--mix` | | Blend styles into one sound, e.g. `--mix lofi=0.6,anime_only=0.4` |
@@ -196,6 +207,9 @@ python src/lofi_style.py outputs\piece.mid --wav outputs\piece.wav   # optional
 | `src/download_kenzie.py` | Downloads the free MIDI files listed on kenziesmithpiano.com into `data/anime/kenzie`, for personal use only (see below). Options: `--out`, `--delay`, `--limit`, `--dry-run` |
 | `src/check_runs.py` | Compares note and rest lengths in the training data with a generated `.txt` file |
 
+> [!WARNING]
+> **`download_kenzie.py`:** the source site (kenziesmithpiano.com) prohibits reproducing or redistributing its arrangements without the author's written consent. Use the downloaded files only for private, local training. Do not upload or share them, or anything that contains them, and respect the site's terms.
+
 ## Legacy
 
 The first pipeline predicted one 1/12-beat **step** at a time (`60 _ _ _ r _ 64 ...`), so a 144-token window covered only 3 bars. It still runs but is no longer developed:
@@ -214,15 +228,25 @@ pre_process.py -> old_scripts/train.py -> make_groups.py -> finetune.py -> (blen
 - `docs/CHANGELOG.md` records the changes over time.
 - `docs/PROJECT_STATE.md` is a snapshot of the pipeline and the dataset.
 
-## Credits and licences
+## Data, licensing and ethics
 
-- **Training data, models and generated music are not included.** The data is other people's MIDI files.
-  - The Kenzie Smith arrangements ([kenziesmithpiano.com](https://kenziesmithpiano.com/anime-midi/)) may not be reproduced or redistributed without her written consent.
-  - Tracks converted with `youtube_to_midi.py` need attribution under their licence (CC BY).
-  - For these reasons, `data/`, trained models (`*.keras`, `Old models/`, backups), `logs/` and `outputs/` are git-ignored.
-  - Check the licences before publishing any model or music made from this data.
+- **This repository contains code only.** It has no MIDI files, audio, trained models or generated outputs, and they should not be shared. `data/`, `models/`, `Old models/`, `logs/`, `outputs/` and media files are git-ignored.
+- **The training data came from mixed sources:**
+  - MIDI files I downloaded myself;
+  - transcriptions of Creative Commons (CC BY) lofi compilations on YouTube, which require attribution;
+  - a piano-arrangement site whose terms prohibit redistribution (see the warning above);
+  - MIDI from sample packs.
+- **If you use this code, check the terms of any data you train on.** A licence on the code says nothing about the data.
+- **The trained models are private research artifacts.** They are derived from this data and are not published.
+
+## Credits
+
 - **Ideas:**
   - the RNN-LSTM melody tutorial by [musikalkemist](https://github.com/musikalkemist/generating-melodies-with-rnn-lstm);
   - separate pitch and duration vocabularies, from the LoFi-music-generator project;
   - a separate chord-progression network, from the "AI to make lofi hip hop" article.
 - **Libraries:** TensorFlow/Keras, music21, pretty_midi, mido, NumPy, tqdm, requests, beautifulsoup4, matplotlib.
+
+## License
+
+License: to be decided.

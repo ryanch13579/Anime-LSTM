@@ -1,68 +1,48 @@
-# Python
+# --- Python / environments ---
 __pycache__/
 *.py[cod]
-*.pyo
-
-# Virtual environments
 venv/
 .venv/
+.venv-1/
 env/
-
-# Jupyter Notebook
 .ipynb_checkpoints/
 
-# IDE
-.vscode/
-
-# OS
-.DS_Store
-Thumbs.db
-
-# Sensitive files
+# --- Secrets ---
 .env
-*.txt
-*.mid
-*.keras
+cookies*.txt
 
-# Data folder
-/data
-/tmp
-
-# --- Python / environments ---
-.venv/
-.venv-1/
-__pycache__/
-*.pyc
-tmp/
-
-# --- Training data (other people's MIDI; the Kenzie Smith files forbid redistribution) ---
+# --- Training data (other people's MIDI / audio; some sources forbid redistribution) ---
 data/
+tracks*.txt
+SOURCES.txt
 
 # --- Trained models and resume/backup state (derived from that data) ---
-*.keras
+models/
 Old models/
-events_v2_backup/
-training_backup/
+*.keras
+*.h5
 *_backup/
 
-# --- Generated music and run output ---
+# --- Generated music, media and run output ---
 outputs/
 logs/
 *.mid
 *.midi
 *.mid.txt
+*.mp3
+*.wav
+lofi.mp3
+youtube_to_midi_report*.csv
 kenzie_download_report.csv
 lofi_filter_report.csv
-events_v2_history.json
-events_v2_training.png
 
-# --- Review pile from the tidy-up ---
+# --- Scratch and review piles ---
+tmp/
 _to_delete/
+.github/modernize/
 
 # --- Editor / OS junk ---
 .vscode/
 .idea/
 .DS_Store
 Thumbs.db
-
-lofi.mp3
